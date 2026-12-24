@@ -1,0 +1,81 @@
+name: Train & Export Solace-Qwen3-1.7B GGUF (Cloud Metal GPU)
+on:
+  workflow_dispatch:
+    inputs:
+      target_minutes:
+        description: "Max Metal GPU training minutes"
+        required: false
+        default: "85"
+      target_epochs:
+        description: "Target training epochs"
+        required: false
+        default: "2.3"
+      release_tag:
+        description: "Target GitHub Release tag"
+        required: false
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  train-solace-17b:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fine-Tune Solace-Qwen3-1.7B on Cloud Apple Silicon Metal GPU
+        run: |
+          mkdir -p /tmp/out_solace_17b
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -U mlx mlx-lm safetensors
+          /tmp/venv/bin/python -u cloud_train_mlx.py \
+            --mlx-model "mlx-community/Qwen3-1.7B-4bit" \
+            --base-hf-model "Qwen/Qwen3-1.7B" \
+            --export-prefix "Solace-Qwen3-1.7B" \
+            --target-minutes "${{ inputs.target_minutes || '85' }}" \
+            --target-epochs "${{ inputs.target_epochs || '2.3' }}" \
+            --min-iters 800 \
+            --max-iters 2600 \
+            --batch-size 4 \
+            --rank 16 \
+            --scale 2.0 \
+            --lr 1.0e-4 \
+            --max-seq-len 512 \
+            --out-adapter-dir "/tmp/out_solace_17b"
+      - name: Upload Solace-Qwen3-1.7B LoRA Adapter Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: adapters-Solace-Qwen3-1.7B
+          path: /tmp/out_solace_17b/*
+          retention-days: 30
+
+  export-solace-17b:
+    needs: [train-solace-17b]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Solace-Qwen3-1.7B Adapter Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: adapters-Solace-Qwen3-1.7B
+          path: /tmp/in_solace_17b
+      - name: Merge onto Pristine FP16 Qwen3-1.7B & Export GGUFs (IQ4_XS + Q4_K_M)
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -U torch --index-url https://download.pytorch.org/whl/cpu
+          /tmp/venv/bin/pip install -q -U huggingface_hub safetensors sentencepiece protobuf transformers
+          /tmp/venv/bin/python -u cloud_export_gguf.py \
+            --base-hf-model "Qwen/Qwen3-1.7B" \
+            --adapter-dir "/tmp/in_solace_17b" \
+            --export-prefix "Solace-Qwen3-1.7B" \
+            --out-dir "/tmp/gguf_solace_17b"
+      - name: Publish Solace-Qwen3-1.7B GGUFs to GitHub Release
+        run: |
+          TAG="${{ inputs.release_tag || 'v1.0.0' }}"
+          ls -lh /tmp/gguf_solace_17b/
+          gh release view "$TAG" || gh release create "$TAG" --title "Solace-Qwen3-1.7B ($TAG)" --notes "Multilingual 5-camp breakup recovery & emotional support model fine-tuned on Qwen3-1.7B (Apache-2.0 base + 100% original commercial-safe Solace corpus)."
+          gh release upload "$TAG" /tmp/gguf_solace_17b/* --clobber

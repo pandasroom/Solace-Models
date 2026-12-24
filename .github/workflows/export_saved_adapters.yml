@@ -1,0 +1,55 @@
+name: Export Saved Solace LoRA Adapters -> GGUF Release
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Workflow run ID containing adapter artifact"
+        required: true
+      artifact_name:
+        description: "Artifact name"
+        required: true
+        default: "adapters-Solace-Qwen3-1.7B"
+      base_hf_model:
+        description: "Pristine FP16/BF16 HF model"
+        required: true
+        default: "Qwen/Qwen3-1.7B"
+      export_prefix:
+        description: "GGUF filename prefix"
+        required: true
+        default: "Solace-Qwen3-1.7B"
+      release_tag:
+        description: "Target Release tag"
+        required: false
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  export-gguf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Saved Adapter Artifact & Export IQ4_XS + Q4_K_M GGUF
+        run: |
+          mkdir -p /tmp/in_adapters /tmp/gguf_out
+          gh run download "${{ inputs.source_run_id }}" \
+            --repo "${{ github.repository }}" \
+            --name "${{ inputs.artifact_name }}" \
+            --dir /tmp/in_adapters
+          ls -lh /tmp/in_adapters
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -U torch --index-url https://download.pytorch.org/whl/cpu
+          /tmp/venv/bin/pip install -q -U huggingface_hub safetensors sentencepiece protobuf transformers
+          /tmp/venv/bin/python -u cloud_export_gguf.py \
+            --base-hf-model "${{ inputs.base_hf_model }}" \
+            --adapter-dir "/tmp/in_adapters" \
+            --export-prefix "${{ inputs.export_prefix }}" \
+            --out-dir "/tmp/gguf_out"
+          TAG="${{ inputs.release_tag || 'v1.0.0' }}"
+          gh release view "$TAG" || gh release create "$TAG" --title "Solace-Qwen3-1.7B ($TAG)" --notes "Solace-Qwen3-1.7B GGUF build"
+          gh release upload "$TAG" /tmp/gguf_out/* --clobber
