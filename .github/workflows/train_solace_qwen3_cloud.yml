@@ -5,11 +5,11 @@ on:
       target_minutes:
         description: "Max Metal GPU training minutes"
         required: false
-        default: "85"
+        default: "110"
       target_epochs:
         description: "Target training epochs"
         required: false
-        default: "2.3"
+        default: "2.4"
       release_tag:
         description: "Target GitHub Release tag"
         required: false
@@ -33,15 +33,15 @@ jobs:
             --mlx-model "mlx-community/Qwen3-1.7B-4bit" \
             --base-hf-model "Qwen/Qwen3-1.7B" \
             --export-prefix "Solace-Qwen3-1.7B" \
-            --target-minutes "${{ inputs.target_minutes || '85' }}" \
-            --target-epochs "${{ inputs.target_epochs || '2.3' }}" \
-            --min-iters 800 \
+            --target-minutes "${{ inputs.target_minutes || '110' }}" \
+            --target-epochs "${{ inputs.target_epochs || '2.4' }}" \
+            --min-iters 1200 \
             --max-iters 2600 \
             --batch-size 4 \
             --rank 16 \
             --scale 2.0 \
             --lr 1.0e-4 \
-            --max-seq-len 512 \
+            --max-seq-len 768 \
             --out-adapter-dir "/tmp/out_solace_17b"
       - name: Upload Solace-Qwen3-1.7B LoRA Adapter Artifact
         uses: actions/upload-artifact@v4
