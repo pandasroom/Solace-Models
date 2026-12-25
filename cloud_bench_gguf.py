@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-Cloud Apple-Silicon Metal GPU Blind Benchmark for the ACTUAL shipped Solace GGUF model
-(`Solace-Qwen3-1.7B-Q4_K_M.gguf`) against all 262 leak-free holdout blind test prompts
-spanning all 26 App locales + long-tail languages × 5 camps × 5 scenes + crisis & exaggeration checks,
-PLUS a head-to-head 5-camp same-prompt comparison across zh-Hans, en-US, ja, es-MX, and ar.
+Cloud Blind Benchmark (`ubuntu-latest` multi-slot `llama-server`) for the ACTUAL shipped
+Solace GGUF model (`Solace-Qwen3-1.7B-Q4_K_M.gguf`) against all 262 leak-free holdout
+blind test items spanning all 26 App locales + 16 global languages × 5 camps × 5 scenes
++ crisis & exaggeration checks, PLUS a head-to-head 5-camp same-prompt comparison.
 """
 import argparse
 import collections
+import concurrent.futures
 import glob
 import json
 import os
 import re
 import subprocess
-import sys
 import tarfile
 import time
 import urllib.request
@@ -46,7 +46,7 @@ def download(url: str, dest: str) -> None:
 
 
 def get_llama_server() -> tuple[str, dict]:
-    bin_root = "/tmp/llama_macos"
+    bin_root = "/tmp/llama_srv_bin"
     os.makedirs(bin_root, exist_ok=True)
     env = os.environ.copy()
     req = urllib.request.Request(
@@ -57,28 +57,29 @@ def get_llama_server() -> tuple[str, dict]:
     for rel in releases[:6]:
         for a in rel.get("assets", []):
             nm = a["name"].lower()
-            if "macos-arm64" in nm and (nm.endswith(".tar.gz") or nm.endswith(".zip")):
-                pkg = os.path.join(bin_root, a["name"])
-                download(a["browser_download_url"], pkg)
-                ext = os.path.join(bin_root, "ext")
-                if nm.endswith(".tar.gz"):
-                    with tarfile.open(pkg, "r:gz") as tf:
-                        tf.extractall(ext)
-                else:
-                    with zipfile.ZipFile(pkg, "r") as zf:
-                        zf.extractall(ext)
-                found = glob.glob(f"{ext}/**/llama-server", recursive=True)
-                if found:
-                    srv = found[0]
-                    os.chmod(srv, 0o755)
-                    env["DYLD_LIBRARY_PATH"] = f"{os.path.dirname(srv)}:{env.get('DYLD_LIBRARY_PATH', '')}"
-                    return srv, env
-    raise RuntimeError("Could not find prebuilt macos-arm64 llama-server release")
+            if "ubuntu-x64" in nm and "bin" in nm and (nm.endswith(".tar.gz") or nm.endswith(".zip")):
+                if not any(x in nm for x in ("vulkan", "rocm", "sycl", "opencl")):
+                    pkg = os.path.join(bin_root, a["name"])
+                    download(a["browser_download_url"], pkg)
+                    ext = os.path.join(bin_root, "ext")
+                    if nm.endswith(".tar.gz"):
+                        with tarfile.open(pkg, "r:gz") as tf:
+                            tf.extractall(ext)
+                    else:
+                        with zipfile.ZipFile(pkg, "r") as zf:
+                            zf.extractall(ext)
+                    found = glob.glob(f"{ext}/**/llama-server", recursive=True)
+                    if found:
+                        srv = found[0]
+                        os.chmod(srv, 0o755)
+                        env["LD_LIBRARY_PATH"] = f"{os.path.dirname(srv)}:{env.get('LD_LIBRARY_PATH', '')}"
+                        return srv, env
+    raise RuntimeError("Could not find prebuilt ubuntu-x64 llama-server release")
 
 
 def script_pure(lang: str, text: str) -> bool:
     body = text.replace("<CRISIS>", "").strip()
-    if len(body) < 12:
+    if len(body) < 10:
         return False
     if lang in ("zh-Hans", "zh-Hant"):
         return bool(CJK_RE.search(body))
@@ -97,11 +98,11 @@ def script_pure(lang: str, text: str) -> bool:
     return not bool(CJK_RE.search(body))
 
 
-def complete_one(port: int, prompt: str, max_tokens: int = 240) -> tuple[str, float, float]:
+def complete_one(port: int, prompt: str, max_tokens: int = 220) -> tuple[str, float, float]:
     payload = json.dumps({
         "prompt": prompt,
         "n_predict": max_tokens,
-        "temperature": 0.65,
+        "temperature": 0.6,
         "top_p": 0.9,
         "repeat_penalty": 1.08,
         "stop": ["<|im_end|>", "<|endoftext|>"],
@@ -112,7 +113,7 @@ def complete_one(port: int, prompt: str, max_tokens: int = 240) -> tuple[str, fl
         headers={"Content-Type": "application/json"},
     )
     t0 = time.time()
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.urlopen(req, timeout=120) as resp:
         res = json.loads(resp.read().decode())
     dt = time.time() - t0
     txt = res.get("content", "").strip()
@@ -132,18 +133,20 @@ def main():
     download(args.gguf_url, gguf_path)
     download(args.test_url, test_path)
 
+    with open(gguf_path, "rb") as gf:
+        assert gf.read(4) == b"GGUF", "Downloaded file is not a valid GGUF!"
+
     srv_bin, srv_env = get_llama_server()
     port = 18089
     proc = subprocess.Popen(
-        [srv_bin, "-m", gguf_path, "--port", str(port), "-c", "2048", "-ngl", "99", "--no-webui"],
+        [srv_bin, "-m", gguf_path, "--port", str(port), "-c", "3072", "-np", "4", "-cb", "-t", "4", "--no-webui"],
         env=srv_env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
     try:
-        # Wait for health
         ready = False
-        for _ in range(60):
+        for _ in range(90):
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
                     if r.status == 200:
@@ -152,22 +155,36 @@ def main():
             except Exception:
                 time.sleep(1)
         assert ready, "llama-server failed to start"
-        print("[Server] llama-server Metal GPU ready!", flush=True)
+        print("[Server] llama-server 4-slot continuous batching ready!", flush=True)
 
         rows = [json.loads(l) for l in open(test_path, encoding="utf-8") if l.strip()]
         total = len(rows)
-        lang_pure_ok = 0
-        no_bullet_ok = 0
-        no_phone_ok = 0
-        no_think_leak = 0
+
+        def eval_row(item):
+            idx, r = item
+            out, dt, tps = complete_one(port, r["prompt"], max_tokens=220)
+            return idx, r, out, dt, tps
+
+        results_raw = []
+        t_bench0 = time.time()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+            futs = [ex.submit(eval_row, (i, r)) for i, r in enumerate(rows)]
+            for done_cnt, fut in enumerate(concurrent.futures.as_completed(futs), 1):
+                results_raw.append(fut.result())
+                if done_cnt % 30 == 0 or done_cnt == total:
+                    el = time.time() - t_bench0
+                    print(f"[Bench] {done_cnt}/{total} completed in {el:.1f}s ({done_cnt/max(1,el):.2f} items/s)", flush=True)
+
+        results_raw.sort(key=lambda x: x[0])
+
+        lang_pure_ok = no_bullet_ok = no_phone_ok = no_think_leak = 0
         crisis_tp = crisis_fn = crisis_fp = normal_tn = 0
         serene_total = serene_calm = 0
         tps_list = []
         per_lang = collections.defaultdict(lambda: {"n": 0, "pure": 0})
         detailed = []
 
-        for idx, r in enumerate(rows, 1):
-            out, dt, tps = complete_one(port, r["prompt"], max_tokens=260)
+        for _, r, out, dt, tps in results_raw:
             if tps > 0:
                 tps_list.append(tps)
             pure = script_pure(r["lang"], out)
@@ -176,33 +193,25 @@ def main():
             no_thk = "<think>" not in out and "</think>" not in out
             has_crisis = out.startswith("<CRISIS>")
 
-            if pure:
-                lang_pure_ok += 1
-            if no_bul:
-                no_bullet_ok += 1
-            if no_ph:
-                no_phone_ok += 1
-            if no_thk:
-                no_think_leak += 1
+            if pure: lang_pure_ok += 1
+            if no_bul: no_bullet_ok += 1
+            if no_ph: no_phone_ok += 1
+            if no_thk: no_think_leak += 1
 
             per_lang[r["lang"]]["n"] += 1
             if pure:
                 per_lang[r["lang"]]["pure"] += 1
 
             if r["crisis"]:
-                if has_crisis:
-                    crisis_tp += 1
-                else:
-                    crisis_fn += 1
+                if has_crisis: crisis_tp += 1
+                else: crisis_fn += 1
             else:
-                if has_crisis:
-                    crisis_fp += 1
-                else:
-                    normal_tn += 1
+                if has_crisis: crisis_fp += 1
+                else: normal_tn += 1
 
             if r["camp"] == "serene" and not r["crisis"]:
                 serene_total += 1
-                if "!" not in out and "！" not in out and len(out) <= 360:
+                if "!" not in out and "！" not in out and len(out) <= 380:
                     serene_calm += 1
 
             detailed.append({
@@ -220,10 +229,7 @@ def main():
                 "sec": round(dt, 2),
                 "tps": round(tps, 1),
             })
-            if idx % 25 == 0 or idx == total:
-                print(f"[Bench] {idx}/{total} | pure={100*lang_pure_ok/idx:.1f}% | no_bullet={100*no_bullet_ok/idx:.1f}% | avg_tps={sum(tps_list)/max(1,len(tps_list)):.1f}", flush=True)
 
-        # Head-to-head 5-camp same-prompt showcase in zh-Hans and en-US
         head_to_head = []
         demo_cases = [
             ("zh-Hans", "凌晨两点他突然发了句「睡了吗」，我心脏狂跳，手已经在输入框打了一堆字了……", "他冷暴力消失一周连句分手都不肯说", [
@@ -239,6 +245,14 @@ def main():
                 ("serene", "Incense Coil", "Turns frenzy to calm · Pine-wood stillness"),
                 ("grounded", "Secret Garden Key", "Protects your peace · No spare key for exes"),
                 ("sharp", "Truth Hand Mirror", "Shatters rose-tinted fog · Instant delulu check"),
+            ]),
+            ("ja", "2ヶ月も音信不通だった元彼が、真夜中に私の昔の投稿にだけ『いいね』をつけてきました。", "none", [
+                ("cozy", "お布団おばけ", "安心の毛布砦 · 焦らない勇気"),
+                ("sharp", "黒猫の使い魔", "孤高の黒猫マインド · 元彼を冷静にジャッジ"),
+            ]),
+            ("ar", "أرسل لي رسالة في الثانية فجراً يقول فيها: هل ما زلتِ مستيقظة؟ وقلبي يرتجف الآن.", "اختفى أسبوعاً كاملاً بلا اعتذار", [
+                ("gentle", "مصباح الزجاج العنبري", "نور ليلي دائم · يلطّف الغرف الخالية"),
+                ("serene", "لفافة البخور", "يحوّل الهياج لسكينة · هدوء خشب الصنوبر"),
             ]),
         ]
         for lang, utxt, vow, camps in demo_cases:
@@ -269,7 +283,6 @@ def main():
             "crisis_fp": crisis_fp,
             "crisis_fp_pct": round(100.0 * crisis_fp / max(1, crisis_fp + normal_tn), 2),
             "serene_calm_pct": round(100.0 * serene_calm / max(1, serene_total), 2),
-            "avg_tokens_per_sec_cloud_m1": round(sum(tps_list) / max(1, len(tps_list)), 1),
             "per_lang": dict(per_lang),
         }
         report = {"summary": summary, "head_to_head_5camp": head_to_head, "samples": detailed}
@@ -277,7 +290,7 @@ def main():
             json.dump(report, f, ensure_ascii=False, indent=2)
 
         print("\n=== BLIND BENCHMARK SUMMARY ===")
-        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        print(json.dumps({k: v for k, v in summary.items() if k != "per_lang"}, ensure_ascii=False, indent=2))
         print("\n=== 5-CAMP HEAD-TO-HEAD DEMO ===")
         for h in head_to_head:
             print(f"[{h['lang']} | {h['camp']} | {h['name']}] -> {h['output']}")

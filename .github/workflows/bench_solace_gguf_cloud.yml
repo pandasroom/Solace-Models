@@ -1,4 +1,4 @@
-name: Blind Benchmark Shipped Solace GGUF (Cloud Metal GPU)
+name: Blind Benchmark Shipped Solace GGUF (Cloud)
 on:
   workflow_dispatch:
     inputs:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   bench-solace-gguf:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
