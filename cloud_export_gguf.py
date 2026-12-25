@@ -92,10 +92,33 @@ def ensure_llama_cpp(llama_dir: str = "/tmp/llama.cpp") -> tuple[str, dict]:
     return quant_bin, env
 
 
-def merge_mlx_lora_into_hf_fp16(base_hf_model: str, adapter_dir: str, merged_dir: str) -> int:
+def merge_lora_into_hf_fp16(base_hf_model: str, adapter_dir: str, merged_dir: str) -> int:
+    peft_ad = os.path.join(adapter_dir, "adapter_model.safetensors")
+    mlx_ad = os.path.join(adapter_dir, "adapters.safetensors")
+
+    if os.path.exists(peft_ad):
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from peft import PeftModel
+
+        print(f"[Merge-PEFT] Merging HuggingFace PEFT LoRA adapter onto pristine FP16 {base_hf_model}...", flush=True)
+        shutil.rmtree(merged_dir, ignore_errors=True)
+        os.makedirs(merged_dir, exist_ok=True)
+        try:
+            base_m = AutoModelForCausalLM.from_pretrained(base_hf_model, dtype=torch.float16, device_map="cpu")
+        except TypeError:
+            base_m = AutoModelForCausalLM.from_pretrained(base_hf_model, torch_dtype=torch.float16, device_map="cpu")
+        merged = PeftModel.from_pretrained(base_m, adapter_dir).merge_and_unload()
+        merged.save_pretrained(merged_dir, safe_serialization=True)
+        tok_src = adapter_dir if os.path.exists(os.path.join(adapter_dir, "tokenizer_config.json")) else base_hf_model
+        AutoTokenizer.from_pretrained(tok_src).save_pretrained(merged_dir)
+        n_layers = len([k for k in load_file(peft_ad).keys() if "lora_A" in k])
+        del base_m, merged
+        print(f"[Merge-PEFT] Cleanly merged {n_layers} PEFT LoRA matrices onto pristine FP16!", flush=True)
+        return n_layers
+
     cfg_path = os.path.join(adapter_dir, "adapter_config.json")
-    ad_path = os.path.join(adapter_dir, "adapters.safetensors")
-    assert os.path.exists(ad_path), f"Missing {ad_path}"
+    ad_path = mlx_ad
+    assert os.path.exists(ad_path), f"Missing {ad_path} (and no {peft_ad})"
 
     scale = 2.0
     if os.path.exists(cfg_path):
@@ -171,7 +194,7 @@ def main():
     quant_bin, quant_env = ensure_llama_cpp(llama_dir)
 
     merged_dir = f"/tmp/merged_{args.export_prefix}"
-    n_merged = merge_mlx_lora_into_hf_fp16(args.base_hf_model, args.adapter_dir, merged_dir)
+    n_merged = merge_lora_into_hf_fp16(args.base_hf_model, args.adapter_dir, merged_dir)
 
     f16_gguf = f"/tmp/{args.export_prefix}-F16.gguf"
     print(f"[GGUF] Converting {merged_dir} -> {f16_gguf} ...", flush=True)
