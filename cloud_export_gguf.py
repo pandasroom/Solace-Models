@@ -93,8 +93,37 @@ def ensure_llama_cpp(llama_dir: str = "/tmp/llama.cpp") -> tuple[str, dict]:
 
 
 def merge_lora_into_hf_fp16(base_hf_model: str, adapter_dir: str, merged_dir: str) -> int:
+    sft_sub = os.path.join(adapter_dir, "sft", "adapter_model.safetensors")
+    dpo_sub = os.path.join(adapter_dir, "dpo", "adapter_model.safetensors")
     peft_ad = os.path.join(adapter_dir, "adapter_model.safetensors")
     mlx_ad = os.path.join(adapter_dir, "adapters.safetensors")
+
+    if os.path.exists(sft_sub):
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from peft import PeftModel
+
+        sft_dir = os.path.join(adapter_dir, "sft")
+        dpo_dir = os.path.join(adapter_dir, "dpo")
+        print(f"[Merge-2Stage] Stage 1: Merging SFT LoRA ({sft_dir}) onto pristine FP16 {base_hf_model}...", flush=True)
+        shutil.rmtree(merged_dir, ignore_errors=True)
+        os.makedirs(merged_dir, exist_ok=True)
+        try:
+            base_m = AutoModelForCausalLM.from_pretrained(base_hf_model, dtype=torch.float16, device_map="cpu")
+        except TypeError:
+            base_m = AutoModelForCausalLM.from_pretrained(base_hf_model, torch_dtype=torch.float16, device_map="cpu")
+        merged = PeftModel.from_pretrained(base_m, sft_dir).merge_and_unload()
+        n_layers = len([k for k in load_file(sft_sub).keys() if "lora_A" in k])
+        if os.path.exists(dpo_sub):
+            print(f"[Merge-2Stage] Stage 2: Merging DPO LoRA ({dpo_dir}) onto SFT-merged FP16 model...", flush=True)
+            merged = PeftModel.from_pretrained(merged, dpo_dir).merge_and_unload()
+            n_dpo = len([k for k in load_file(dpo_sub).keys() if "lora_A" in k])
+            print(f"[Merge-2Stage] Merged {n_layers} SFT + {n_dpo} DPO LoRA matrices!", flush=True)
+            n_layers += n_dpo
+        merged.save_pretrained(merged_dir, safe_serialization=True)
+        tok_src = sft_dir if os.path.exists(os.path.join(sft_dir, "tokenizer_config.json")) else base_hf_model
+        AutoTokenizer.from_pretrained(tok_src).save_pretrained(merged_dir)
+        del base_m, merged
+        return n_layers
 
     if os.path.exists(peft_ad):
         from transformers import AutoModelForCausalLM, AutoTokenizer

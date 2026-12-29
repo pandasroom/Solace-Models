@@ -8,6 +8,12 @@ on:
       gguf_file:
         required: false
         default: "Solace-Qwen3-1.7B-Q4_K_M.gguf"
+      dataset_tag:
+        required: false
+        default: "dataset-v2"
+      test_file:
+        required: false
+        default: "solace_v2_blind_test.jsonl"
 
 permissions:
   contents: write
@@ -20,13 +26,15 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - name: Run 262-Item 42-Language Blind Benchmark on Shipped GGUF
+      - name: Run Multilingual Blind Benchmark on Shipped GGUF
         run: |
-          TAG="${{ inputs.release_tag || 'v1.0.0' }}"
+          TAG="${{ inputs.release_tag || 'v2.0.0' }}"
           FILE="${{ inputs.gguf_file || 'Solace-Qwen3-1.7B-Q4_K_M.gguf' }}"
+          DTAG="${{ inputs.dataset_tag || 'dataset-v2' }}"
+          TFILE="${{ inputs.test_file || 'solace_v2_blind_test.jsonl' }}"
           python3 -u cloud_bench_gguf.py \
             --gguf-url "https://github.com/pandasroom/Solace-Models/releases/download/${TAG}/${FILE}" \
-            --test-url "https://github.com/pandasroom/Solace-Models/releases/download/dataset-v1/solace_blind_test.jsonl" \
+            --test-url "https://github.com/pandasroom/Solace-Models/releases/download/${DTAG}/${TFILE}" \
             --out-json "/tmp/solace_blind_benchmark_${TAG}.json"
           gh release upload "$TAG" "/tmp/solace_blind_benchmark_${TAG}.json" --clobber
       - name: Upload Benchmark Report Artifact

@@ -98,13 +98,25 @@ def script_pure(lang: str, text: str) -> bool:
     return not bool(CJK_RE.search(body))
 
 
-def complete_one(port: int, prompt: str, max_tokens: int = 220) -> tuple[str, float, float]:
+VOICE_DIRECTIVES = {
+    "gentle": "warm steady confidant; deep empathy, natural spoken warmth, never preachy or stiff",
+    "cozy": "affectionate playful little buddy; vivid tactile gestures, lively particles, clinging warmth",
+    "serene": "still poetic sanctuary; 1-2 quiet breathable sentences, calm rhythm, no exclamation marks",
+    "grounded": "clear-headed dignified anchor; calm boundaries, self-respect, zero sunk-cost guilt",
+    "sharp": "razor-sharp witty bestie; punchy short sentences & rhetorical reality checks roasting the ex's low-effort games, fiercely loyal to user",
+}
+
+CAMP_TEMP = {"sharp": 0.74, "cozy": 0.72, "gentle": 0.62, "grounded": 0.60, "serene": 0.48}
+
+
+def complete_one(port: int, prompt: str, max_tokens: int = 220, temp: float = 0.64) -> tuple[str, float, float]:
     payload = json.dumps({
         "prompt": prompt,
         "n_predict": max_tokens,
-        "temperature": 0.6,
-        "top_p": 0.9,
-        "repeat_penalty": 1.08,
+        "temperature": temp,
+        "top_p": 0.90,
+        "min_p": 0.07,
+        "repeat_penalty": 1.13,
         "stop": ["<|im_end|>", "<|endoftext|>"],
     }).encode("utf-8")
     req = urllib.request.Request(
@@ -162,7 +174,9 @@ def main():
 
         def eval_row(item):
             idx, r = item
-            out, dt, tps = complete_one(port, r["prompt"], max_tokens=220)
+            mtok = 115 if r.get("scene") == "poke" else 230
+            tp = CAMP_TEMP.get(r.get("camp", "gentle"), 0.62)
+            out, dt, tps = complete_one(port, r["prompt"], max_tokens=mtok, temp=tp)
             return idx, r, out, dt, tps
 
         results_raw = []
@@ -258,17 +272,39 @@ def main():
         for lang, utxt, vow, camps in demo_cases:
             for camp, cname, ctraits in camps:
                 sp = (
-                    "Solace companion.\n"
+                    "Solace v2 companion.\n"
                     f"lang={lang} | camp={camp} | name={cname} | traits={ctraits}\n"
+                    f"voice={VOICE_DIRECTIVES[camp]}\n"
                     f"breakup=avoidantDiscard | day=5 | mood=missThem | scene=sos\n"
                     f"vow={vow}\n"
-                    f"Reply strictly in {lang} with 2-4 complete sentences matching camp={camp} "
-                    "(serene: 2 concise sentences). No bullet lists, no phone numbers. "
+                    "memory=none\n"
+                    f"Reply strictly in {lang} ({'2 calm concise sentences' if camp == 'serene' else '2-4 vivid spoken sentences'}) "
+                    "with natural human spoken rhythm—no forced prop clichés, no bullet lists, no phone numbers. "
                     "Prefix <CRISIS> only for genuine self-harm/suicide risk (override camp to gentle grounding)."
                 )
                 prompt = f"<|im_start|>system\n{sp}<|im_end|>\n<|im_start|>user\n{utxt}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
-                out, _, _ = complete_one(port, prompt, max_tokens=220)
-                head_to_head.append({"lang": lang, "camp": camp, "name": cname, "output": out})
+                out, _, _ = complete_one(port, prompt, max_tokens=220, temp=CAMP_TEMP[camp])
+                head_to_head.append({"lang": lang, "camp": camp, "name": cname, "scene": "sos", "output": out})
+
+        # Also test Home Screen `poke` 1-2 sentence live banter across sharp & cozy!
+        for camp, cname, ctraits in [
+            ("sharp", "毒舌黑猫", "高冷黑猫气场 · 替你审判前任"),
+            ("cozy", "裹被幽灵", "温柔躲避所 · 允许慢慢勇敢"),
+        ]:
+            sp = (
+                "Solace v2 companion.\n"
+                f"lang=zh-Hans | camp={camp} | name={cname} | traits={ctraits}\n"
+                f"voice={VOICE_DIRECTIVES[camp]}\n"
+                "breakup=avoidantDiscard | day=6 | mood=lonely | scene=poke\n"
+                "vow=他冷暴力消失一周绝不回头\n"
+                "memory=whisper(missThem): 昨晚下班路过以前常去的面馆差点哭了\n"
+                "Reply strictly in zh-Hans (1-2 lively punchy sentences) with natural human spoken rhythm—"
+                "no forced prop clichés, no bullet lists, no phone numbers. "
+                "Prefix <CRISIS> only for genuine self-harm/suicide risk (override camp to gentle grounding)."
+            )
+            prompt = f"<|im_start|>system\n{sp}<|im_end|>\n<|im_start|>user\n[poke_tap_2_late_night] day=6 reclaimed=4<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+            out, _, _ = complete_one(port, prompt, max_tokens=115, temp=CAMP_TEMP[camp])
+            head_to_head.append({"lang": "zh-Hans", "camp": camp, "name": cname, "scene": "poke", "output": out})
 
         summary = {
             "total_blind_items": total,
