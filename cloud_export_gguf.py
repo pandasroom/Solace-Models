@@ -120,7 +120,7 @@ def merge_lora_into_hf_fp16(base_hf_model: str, adapter_dir: str, merged_dir: st
             print(f"[Merge-2Stage] Merged {n_layers} SFT + {n_dpo} DPO LoRA matrices!", flush=True)
             n_layers += n_dpo
         merged.save_pretrained(merged_dir, safe_serialization=True)
-        tok_src = sft_dir if os.path.exists(os.path.join(sft_dir, "tokenizer_config.json")) else base_hf_model
+        tok_src = sft_dir if os.path.exists(os.path.join(sft_dir, "tokenizer.json")) else base_hf_model
         AutoTokenizer.from_pretrained(tok_src).save_pretrained(merged_dir)
         del base_m, merged
         return n_layers
